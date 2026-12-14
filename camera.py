@@ -1308,7 +1308,12 @@ class pixelsizex:
             resp.text = PropertyResponse(None, req, NotConnectedException()).json
             return
 
-        resp.text = PropertyResponse(None, req, NotImplementedException()).json
+        # Ungebinnte Pixelgröße in µm, beim Verbinden aus PVCAM gelesen.
+        if camera_device.pixel_size is None:
+            resp.text = PropertyResponse(None, req, NotImplementedException()).json
+            return
+
+        resp.text = PropertyResponse(camera_device.pixel_size[0], req).json
 
 @before(PreProcessRequest(maxdev))
 class pixelsizey:
@@ -1318,7 +1323,12 @@ class pixelsizey:
             resp.text = PropertyResponse(None, req, NotConnectedException()).json
             return
 
-        resp.text = PropertyResponse(None, req, NotImplementedException()).json
+        # Ungebinnte Pixelgröße in µm, beim Verbinden aus PVCAM gelesen.
+        if camera_device.pixel_size is None:
+            resp.text = PropertyResponse(None, req, NotImplementedException()).json
+            return
+
+        resp.text = PropertyResponse(camera_device.pixel_size[1], req).json
 
 @before(PreProcessRequest(maxdev))
 class readoutmode:

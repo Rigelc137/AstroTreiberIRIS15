@@ -35,6 +35,9 @@ class Iris15:
         # None = volles Bild zum aktuellen Binning.
         self.num_x = None
         self.num_y = None
+        # Pixelgröße (X, Y) in Mikrometern, beim Verbinden aus PVCAM gelesen.
+        # None = konnte nicht gelesen werden.
+        self.pixel_size = None
 
     def open(self):
         with self.lock:
@@ -62,6 +65,9 @@ class Iris15:
                 self.exposure_max = self._read_exposure_max()
                 print("Maximale Belichtungszeit:", self.exposure_max, "s")
 
+                self.pixel_size = self._read_pixel_size()
+                print("Pixelgröße (µm):", self.pixel_size)
+
             except Exception:
                 self.close()
                 raise
@@ -82,6 +88,36 @@ class Iris15:
             print("Maximale Belichtungszeit nicht lesbar, verwende",
                   FALLBACK_EXPOSURE_MAX_S, "s:", ex)
             return FALLBACK_EXPOSURE_MAX_S
+
+    def _read_pixel_size(self):
+        """Liest die Pixelgröße (X, Y) in Mikrometern aus PVCAM.
+
+        Bevorzugt den Pixelabstand (..._DIST, "Pitch"), sonst die Größe
+        der lichtempfindlichen Fläche (..._SIZE). PVCAM liefert Nanometer.
+        Gibt None zurück, wenn nichts lesbar ist.
+        """
+        result = []
+        for axis, params in (
+            ("X", (const.PARAM_PIX_SER_DIST, const.PARAM_PIX_SER_SIZE)),
+            ("Y", (const.PARAM_PIX_PAR_DIST, const.PARAM_PIX_PAR_SIZE)),
+        ):
+            value_nm = None
+            for param in params:
+                try:
+                    value = self.cam.get_param(param)
+                    if value:
+                        value_nm = value
+                        break
+                except Exception:
+                    pass  # Parameter nicht verfügbar -> nächsten versuchen
+
+            if value_nm is None:
+                print("Pixelgröße", axis, "nicht lesbar.")
+                return None
+
+            result.append(value_nm / 1000.0)  # Nanometer -> Mikrometer
+
+        return tuple(result)
 
     def set_binning(self, x, y):
         """Stellt das horizontale und vertikale Binning ein."""
