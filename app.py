@@ -276,7 +276,23 @@ def main():
     with make_server(Config.ip_address, Config.port, falc_app, handler_class=LoggingWSGIRequestHandler) as httpd:
         logger.info(f'==STARTUP== Serving on {Config.ip_address}:{Config.port}. Time stamps are UTC.')
         # Serve until process is killed
-        httpd.serve_forever()
+        try:
+            httpd.serve_forever()
+
+        except KeyboardInterrupt:
+            # Strg+C: normales Beenden durch den Benutzer, kein Fehler.
+            print('\nStrg+C erkannt, Server wird beendet...')
+
+        finally:
+            # Kamera und PVCAM ordentlich schließen, auch wenn
+            # NINA vorher nicht getrennt hat.
+            try:
+                camera.camera_device.close()
+            except Exception as ex:
+                print('Fehler beim Schließen der Kamera:', ex)
+
+            logger.info('==SHUTDOWN== Server beendet.')
+            print('Server beendet.')
 
 # ========================
 if __name__ == '__main__':

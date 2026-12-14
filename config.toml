@@ -2,7 +2,10 @@
 title = "Photometrics Iris 15 Alpaca Camera Driver"
 
 [network]
-ip_address = ''
+# '127.0.0.1' = nur auf diesem PC erreichbar (ein Eintrag in NINA).
+# ''          = auf allen Netzwerkkarten (auch von anderen PCs erreichbar,
+#               NINA zeigt dann localhost UND die Netzwerk-IP an).
+ip_address = '127.0.0.1'
 port = 5555
 
 [server]

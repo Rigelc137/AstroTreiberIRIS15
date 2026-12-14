@@ -432,16 +432,12 @@ class camerastate:
             return
 
         try:
-            if not camera_device.exposure_running:
-                val = 0  # cameraIdle
-
+            if camera_device.exposure_error is not None:
+                val = 5  # cameraError – letzte Aufnahme ist fehlgeschlagen
+            elif camera_device.exposure_running:
+                val = 2  # cameraExposing – Belichtung läuft
             else:
-                camera_device.check_image_ready()
-
-                if camera_device.image_ready:
-                    val = 3  # cameraReading
-                else:
-                    val = 2  # cameraExposing
+                val = 0  # cameraIdle – bereit
 
             resp.text = PropertyResponse(val, req).json
 
@@ -463,7 +459,8 @@ class cameraxsize:
             return
 
         try:
-            val = camera_device.cam.sensor_size[0] // camera_device.binning[0]
+            # Laut ASCOM immer die volle, ungebinnte Sensorbreite.
+            val = camera_device.cam.sensor_size[0]
             resp.text = PropertyResponse(val, req).json
 
         except Exception as ex:
@@ -484,7 +481,8 @@ class cameraysize:
             return
 
         try:
-            val = camera_device.cam.sensor_size[1] // camera_device.binning[1]
+            # Laut ASCOM immer die volle, ungebinnte Sensorhöhe.
+            val = camera_device.cam.sensor_size[1]
             resp.text = PropertyResponse(val, req).json
 
         except Exception as ex:
@@ -505,7 +503,7 @@ class canabortexposure:
             return
 
         try:
-            val = False
+            val = True  # AbortExposure ist umgesetzt
             resp.text = PropertyResponse(val, req).json
 
         except Exception as ex:
@@ -708,7 +706,8 @@ class exposuremax:
             return
 
         try:
-            val = 20.0
+            # Wird beim Verbinden aus PVCAM gelesen (siehe camera_backend_async.py)
+            val = camera_device.exposure_max
             resp.text = PropertyResponse(val, req).json
 
         except Exception as ex:
@@ -828,7 +827,11 @@ class gain:
             return
 
         try:
-            val = int(camera_device.cam.gain)
+            # Gain wird NICHT bei der Kamera abgefragt: Ein PVCAM-Zugriff
+            # während einer Belichtung blockiert den ganzen Server und
+            # bricht die Aufnahme ab ("Acquisition not active").
+            # Es wird ohnehin nur Gain 1 unterstützt.
+            val = 1
             resp.text = PropertyResponse(val, req).json
 
         except Exception as ex:
@@ -862,6 +865,16 @@ class gain:
                 req,
                 InvalidValueException(
                     'Only Gain 1 is supported by this camera.'
+                )
+            ).json
+            return
+
+        # Während einer Belichtung nicht auf die Kamera zugreifen.
+        if camera_device.exposure_running:
+            resp.text = MethodResponse(
+                req,
+                InvalidOperationException(
+                    'Gain kann während einer Belichtung nicht geändert werden.'
                 )
             ).json
             return
@@ -1009,7 +1022,13 @@ class imageready:
             return
 
         try:
-            val = camera_device.check_image_ready()
+            # Nach einem Aufnahmefehler einfach False melden (kein Bild da),
+            # statt bei jeder Abfrage eine Exception zu werfen.
+            # Den Fehler selbst meldet camerastate (cameraError = 5).
+            val = (
+                camera_device.image_ready
+                and camera_device.exposure_error is None
+            )
 
             resp.text = PropertyResponse(val, req).json
 
@@ -1043,9 +1062,17 @@ class lastexposureduration:
             ).json
             return
 
-        resp.text = PropertyResponse(
-            None, req, NotImplementedException()
-        ).json
+        duration = camera_device.last_exposure_duration
+
+        # Laut ASCOM: Fehler, solange noch keine Belichtung gemacht wurde.
+        if duration is None:
+            resp.text = PropertyResponse(
+                None, req,
+                InvalidOperationException('Es wurde noch keine Belichtung gemacht.')
+            ).json
+            return
+
+        resp.text = PropertyResponse(duration, req).json
 
 
 @before(PreProcessRequest(maxdev))
@@ -1058,9 +1085,19 @@ class lastexposurestarttime:
             ).json
             return
 
-        resp.text = PropertyResponse(
-            None, req, NotImplementedException()
-        ).json
+        start = camera_device.last_exposure_start
+
+        # Laut ASCOM: Fehler, solange noch keine Belichtung gemacht wurde.
+        if start is None:
+            resp.text = PropertyResponse(
+                None, req,
+                InvalidOperationException('Es wurde noch keine Belichtung gemacht.')
+            ).json
+            return
+
+        # ASCOM-/FITS-Format in UTC, z. B. "2026-12-14T21:30:05.123"
+        val = start.strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3]
+        resp.text = PropertyResponse(val, req).json
 
 
 @before(PreProcessRequest(maxdev))
@@ -1391,7 +1428,14 @@ class abortexposure:
             resp.text = MethodResponse(req, NotConnectedException()).json
             return
 
-        resp.text = MethodResponse(req, NotImplementedException()).json
+        try:
+            camera_device.abort_exposure()
+            resp.text = MethodResponse(req).json
+
+        except Exception as ex:
+            resp.text = MethodResponse(
+                req, DriverException(0x500, 'Camera.Abortexposure failed', ex)
+            ).json
 
 
 @before(PreProcessRequest(maxdev))
@@ -1417,8 +1461,11 @@ class startexposure:
         try:
             duration = float(durationstr)
 
-            if duration <= 0 or duration > 20:
-                raise ValueError("Belichtungszeit muss zwischen 0 und 20 Sekunden liegen.")
+            max_s = camera_device.exposure_max
+            if duration <= 0 or duration > max_s:
+                raise ValueError(
+                    f"Belichtungszeit muss zwischen 0 und {max_s} Sekunden liegen."
+                )
 
         except ValueError as ex:
             resp.text = MethodResponse(

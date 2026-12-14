@@ -1,7 +1,17 @@
 
 from pyvcam import pvc
 from pyvcam.camera import Camera
+from pyvcam import constants as const
+from datetime import datetime, timezone
 import threading
+
+
+# Sicherheitsgrenze für die Belichtungszeit in Sekunden (1 Stunde),
+# auch wenn PVCAM einen noch größeren Wert erlauben würde.
+MAX_EXPOSURE_LIMIT_S = 3600.0
+
+# Wird verwendet, falls PVCAM den Höchstwert nicht liefern kann.
+FALLBACK_EXPOSURE_MAX_S = 20.0
 
 
 class Iris15:
@@ -15,6 +25,12 @@ class Iris15:
         self.lock = threading.RLock()
         self.capture_thread = None
         self.exposure_error = None
+        self.exposure_max = FALLBACK_EXPOSURE_MAX_S
+        self.abort_requested = False
+        # Für LastExposureDuration / LastExposureStartTime.
+        # None = seit dem Start des Servers noch keine Belichtung.
+        self.last_exposure_duration = None
+        self.last_exposure_start = None
 
     def open(self):
         with self.lock:
@@ -37,9 +53,31 @@ class Iris15:
                 print("Kamera geöffnet:", self.cam.name)
                 print("Sensorgröße:", self.cam.sensor_size)
 
+                # Einmalig beim Verbinden auslesen – nicht während einer
+                # Belichtung, damit PVCAM dann nicht gestört wird.
+                self.exposure_max = self._read_exposure_max()
+                print("Maximale Belichtungszeit:", self.exposure_max, "s")
+
             except Exception:
                 self.close()
                 raise
+
+    def _read_exposure_max(self):
+        """Liest die maximale Belichtungszeit (in Sekunden) aus PVCAM."""
+        try:
+            # Der Treiber übergibt Belichtungszeiten in Millisekunden.
+            if self.cam.exp_res != const.EXP_RES_ONE_MILLISEC:
+                print("WARNUNG: Belichtungsauflösung ist nicht Millisekunden!")
+
+            max_ms = self.cam.get_param(
+                const.PARAM_EXPOSURE_TIME, const.ATTR_MAX
+            )
+            return min(max_ms / 1000.0, MAX_EXPOSURE_LIMIT_S)
+
+        except Exception as ex:
+            print("Maximale Belichtungszeit nicht lesbar, verwende",
+                  FALLBACK_EXPOSURE_MAX_S, "s:", ex)
+            return FALLBACK_EXPOSURE_MAX_S
 
     def set_binning(self, x, y):
         """Stellt das horizontale und vertikale Binning ein."""
@@ -76,11 +114,17 @@ class Iris15:
             if seconds <= 0:
                 raise ValueError("Belichtungszeit muss größer als 0 sein.")
 
+            if seconds > self.exposure_max:
+                raise ValueError(
+                    f"Belichtungszeit darf höchstens {self.exposure_max} s sein."
+                )
+
             milliseconds = round(seconds * 1000)
 
             self.last_image = None
             self.image_ready = False
             self.exposure_error = None
+            self.abort_requested = False
             self.exposure_running = True
 
             self.capture_thread = threading.Thread(
@@ -94,7 +138,13 @@ class Iris15:
 
     def _collect_frame(self, milliseconds, seconds):
         try:
-            print("DEBUG: Vor start_seq")
+            # Wurde schon abgebrochen, bevor die Aufnahme überhaupt startete?
+            if self.abort_requested:
+                raise RuntimeError("Abgebrochen vor dem Start.")
+
+            # Startzeitpunkt (UTC) und Dauer für LastExposure... merken.
+            self.last_exposure_start = datetime.now(timezone.utc)
+            self.last_exposure_duration = seconds
 
             self.cam.start_seq(
                 exp_time=milliseconds,
@@ -102,24 +152,22 @@ class Iris15:
                 reset_frame_counter=True
             )
 
-            print("DEBUG: start_seq erfolgreich")
-
-            status = self.cam.check_frame_status()
-            print("DEBUG: Aufnahmestatus:", status)
-
             frame, fps, frame_count = self.cam.poll_frame(
                 timeout_ms=milliseconds + 60000
             )
-
-            print("DEBUG: poll_frame erfolgreich")
 
             image = frame["pixel_data"].copy()
 
             self.cam.finish()
 
             with self.lock:
-                self.last_image = image
-                self.image_ready = True
+                if self.abort_requested:
+                    # Bild kam trotz Abbruch noch an: verwerfen.
+                    self.last_image = None
+                    self.image_ready = False
+                else:
+                    self.last_image = image
+                    self.image_ready = True
                 self.exposure_running = False
 
             print("Bild empfangen:", image.shape)
@@ -131,11 +179,41 @@ class Iris15:
                 pass
 
             with self.lock:
-                self.exposure_error = str(ex)
                 self.image_ready = False
                 self.exposure_running = False
 
-            print("PVCAM-Aufnahmefehler:", ex)
+                if self.abort_requested:
+                    # Gewollter Abbruch durch den Benutzer: kein Fehler.
+                    self.exposure_error = None
+                    print("Belichtung wurde abgebrochen.")
+                else:
+                    self.exposure_error = str(ex)
+                    print("PVCAM-Aufnahmefehler:", ex)
+
+    def abort_exposure(self):
+        """Bricht eine laufende Belichtung ab (ohne Bild)."""
+        with self.lock:
+            self._check_connection()
+
+            if not self.exposure_running:
+                return  # Nichts zu tun – laut ASCOM kein Fehler.
+
+            self.abort_requested = True
+            thread = self.capture_thread
+
+        # finish() weckt das wartende poll_frame im Aufnahme-Thread auf
+        # ("Acquisition aborted."). Nicht unter dem Lock aufrufen, damit
+        # der Thread seine Zustände noch setzen kann.
+        try:
+            self.cam.finish()
+        except Exception as ex:
+            print("Fehler beim Abbrechen:", ex)
+
+        # Kurz warten, bis der Aufnahme-Thread fertig ist.
+        if thread is not None:
+            thread.join(timeout=5)
+
+        print("Abbruch angefordert.")
 
     def check_image_ready(self):
         with self.lock:
@@ -167,11 +245,26 @@ class Iris15:
             raise RuntimeError("Kamera ist nicht geöffnet.")
 
     def close(self):
+        # Eine laufende Belichtung zuerst sauber abbrechen und auf das Ende
+        # des Aufnahme-Threads warten. Erst danach darf PVCAM beendet werden,
+        # sonst greift der Thread evtl. noch auf eine geschlossene Kamera zu.
+        # (Außerhalb des Locks, damit der Thread seine Zustände setzen kann.)
+        if self.exposure_running and self.cam is not None:
+            try:
+                self.abort_exposure()
+            except Exception as ex:
+                print("Abbruch beim Trennen fehlgeschlagen:", ex)
+
         with self.lock:
             if self.cam is not None:
                 try:
+                    # Nur zur Sicherheit, falls der Thread nicht rechtzeitig
+                    # fertig wurde.
                     if self.exposure_running:
-                        self.cam.finish()
+                        try:
+                            self.cam.finish()
+                        except Exception:
+                            pass
 
                     self.cam.close()
                     print("Kamera geschlossen.")
