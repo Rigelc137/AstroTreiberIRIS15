@@ -31,6 +31,10 @@ class Iris15:
         # None = seit dem Start des Servers noch keine Belichtung.
         self.last_exposure_duration = None
         self.last_exposure_start = None
+        # Von NINA gesetzte Bildgröße (NumX/NumY, in gebinnten Pixeln).
+        # None = volles Bild zum aktuellen Binning.
+        self.num_x = None
+        self.num_y = None
 
     def open(self):
         with self.lock:
@@ -100,7 +104,17 @@ class Iris15:
             self.cam.binning = binning
             self.binning = binning
 
+            # Nach einer Binning-Änderung wieder das volle Bild verwenden.
+            self.num_x = None
+            self.num_y = None
+
             print("Binning eingestellt:", binning)
+
+    def full_frame_size(self):
+        """Volle Bildgröße (Breite, Höhe) beim aktuellen Binning."""
+        self._check_connection()
+        width, height = self.cam.sensor_size
+        return width // self.binning[0], height // self.binning[1]
 
             
 

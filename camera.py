@@ -121,6 +121,43 @@ def create_imagebytes_response(image, req):
     return metadata + image_data.tobytes()
 
 
+def set_num_value(req, resp, field, axis):
+    """Gemeinsamer PUT-Code für NumX (axis=0) und NumY (axis=1).
+
+    Der Wert wird nur gespeichert. Ob er passt, wird erst bei
+    StartExposure geprüft (so erlaubt es ASCOM), weil NINA NumX/NumY
+    und Binning in wechselnder Reihenfolge setzt.
+    """
+    if camera_device.cam is None or not camera_device.cam.is_open:
+        resp.text = MethodResponse(req, NotConnectedException()).json
+        return
+
+    valstr = get_request_field(field, req)
+
+    try:
+        value = int(valstr)
+    except ValueError:
+        resp.text = MethodResponse(
+            req, InvalidValueException(f'{field} {valstr} ist keine gültige Zahl.')
+        ).json
+        return
+
+    # Obergrenze: volle Sensorgröße ohne Binning.
+    max_value = camera_device.cam.sensor_size[axis]
+    if value < 1 or value > max_value:
+        resp.text = MethodResponse(
+            req, InvalidValueException(f'{field} muss zwischen 1 und {max_value} liegen.')
+        ).json
+        return
+
+    if axis == 0:
+        camera_device.num_x = value
+    else:
+        camera_device.num_y = value
+
+    resp.text = MethodResponse(req).json
+
+
 # --------------------
 # RESOURCE CONTROLLERS
 # --------------------
@@ -1151,7 +1188,9 @@ class numx:
             return
 
         try:
-            val = camera_device.cam.sensor_size[0] // camera_device.binning[0]
+            val = camera_device.num_x
+            if val is None:
+                val = camera_device.full_frame_size()[0]
             resp.text = PropertyResponse(val, req).json
 
         except Exception as ex:
@@ -1159,6 +1198,9 @@ class numx:
                 None, req,
                 DriverException(0x500, 'Camera.Numx failed', ex)
             ).json
+
+    def on_put(self, req: Request, resp: Response, devnum: int):
+        set_num_value(req, resp, 'NumX', 0)
 
 
 @before(PreProcessRequest(maxdev))
@@ -1172,7 +1214,9 @@ class numy:
             return
 
         try:
-            val = camera_device.cam.sensor_size[1] // camera_device.binning[1]
+            val = camera_device.num_y
+            if val is None:
+                val = camera_device.full_frame_size()[1]
             resp.text = PropertyResponse(val, req).json
 
         except Exception as ex:
@@ -1180,6 +1224,9 @@ class numy:
                 None, req,
                 DriverException(0x500, 'Camera.Numy failed', ex)
             ).json
+
+    def on_put(self, req: Request, resp: Response, devnum: int):
+        set_num_value(req, resp, 'NumY', 1)
 
 
 @before(PreProcessRequest(maxdev))
@@ -1480,6 +1527,22 @@ class startexposure:
         except Exception:
             resp.text = MethodResponse(
                 req, InvalidValueException("Light muss ein gültiger Boolean-Wert sein.")
+            ).json
+            return
+
+        # NumX/NumY müssen (noch) dem vollen Bild entsprechen,
+        # Teilbilder werden bisher nicht unterstützt.
+        full_x, full_y = camera_device.full_frame_size()
+        num_x = camera_device.num_x if camera_device.num_x is not None else full_x
+        num_y = camera_device.num_y if camera_device.num_y is not None else full_y
+        if (num_x, num_y) != (full_x, full_y):
+            resp.text = MethodResponse(
+                req,
+                InvalidValueException(
+                    f'Teilbilder werden noch nicht unterstützt: NumX/NumY = '
+                    f'{num_x}x{num_y}, erforderlich {full_x}x{full_y} '
+                    f'(volles Bild bei Binning {camera_device.binning[0]}x{camera_device.binning[1]}).'
+                )
             ).json
             return
 

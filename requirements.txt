@@ -1,0 +1,11 @@
+# Python-Pakete für den Iris-15-Alpaca-Treiber (Python 3.12)
+# Installation:  .venv\Scripts\python -m pip install -r requirements.txt
+#
+# PyVCAM braucht zusätzlich die Photometrics PVCAM-Runtime/SDK auf dem PC.
+
+falcon==4.4.0
+waitress==3.0.2
+numpy==2.5.5
+toml==0.10.2
+tifffile==2026.11.26
+PyVCAM==2.3.2

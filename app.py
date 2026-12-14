@@ -57,9 +57,11 @@
 #               no logic changes.
 #
 import sys
+import logging
 import traceback
 import inspect
-from wsgiref.simple_server import WSGIRequestHandler, make_server
+from wsgiref.simple_server import WSGIRequestHandler   # nur noch für LoggingWSGIRequestHandler (ungenutzt)
+import waitress                                        # Webserver (ersetzt wsgiref.make_server)
 from enum import IntEnum
 
 # -- isort wants the above line to be blank --
@@ -272,27 +274,41 @@ def main():
     # ------------------
     # SERVER APPLICATION
     # ------------------
-    # Using the lightweight built-in Python wsgi.simple_server
-    with make_server(Config.ip_address, Config.port, falc_app, handler_class=LoggingWSGIRequestHandler) as httpd:
-        logger.info(f'==STARTUP== Serving on {Config.ip_address}:{Config.port}. Time stamps are UTC.')
-        # Serve until process is killed
+    # waitress statt wsgiref: hält Verbindungen offen (HTTP/1.1 keep-alive)
+    # und verliert bei vielen gleichzeitigen Anfragen von NINA keine
+    # Verbindungen mehr.
+    # threads=1: Der Treiber-Code läuft weiterhin strikt eine Anfrage nach
+    # der anderen (wichtig für den sicheren Kamerazugriff).
+    # '' in config.toml bedeutet "alle Netzwerkkarten" -> '0.0.0.0'.
+    host = Config.ip_address or '0.0.0.0'
+
+    # Bei threads=1 warten NINAs gleichzeitige Anfragen kurz in einer
+    # Schlange. Das ist gewollt; die Warnung "Task queue depth is N"
+    # würde sonst das Log füllen.
+    logging.getLogger('waitress.queue').setLevel(logging.ERROR)
+
+    logger.info(f'==STARTUP== Serving on {host}:{Config.port}. Time stamps are UTC.')
+
+    try:
+        # Läuft, bis Strg+C gedrückt wird. waitress fängt Strg+C selbst ab
+        # und kehrt dann normal zurück.
+        waitress.serve(falc_app, host=host, port=Config.port, threads=1)
+
+    except KeyboardInterrupt:
+        pass  # Falls Strg+C doch hier ankommt: normales Beenden.
+
+    finally:
+        print('\nServer wird beendet...')
+
+        # Kamera und PVCAM ordentlich schließen, auch wenn
+        # NINA vorher nicht getrennt hat.
         try:
-            httpd.serve_forever()
+            camera.camera_device.close()
+        except Exception as ex:
+            print('Fehler beim Schließen der Kamera:', ex)
 
-        except KeyboardInterrupt:
-            # Strg+C: normales Beenden durch den Benutzer, kein Fehler.
-            print('\nStrg+C erkannt, Server wird beendet...')
-
-        finally:
-            # Kamera und PVCAM ordentlich schließen, auch wenn
-            # NINA vorher nicht getrennt hat.
-            try:
-                camera.camera_device.close()
-            except Exception as ex:
-                print('Fehler beim Schließen der Kamera:', ex)
-
-            logger.info('==SHUTDOWN== Server beendet.')
-            print('Server beendet.')
+        logger.info('==SHUTDOWN== Server beendet.')
+        print('Server beendet.')
 
 # ========================
 if __name__ == '__main__':
