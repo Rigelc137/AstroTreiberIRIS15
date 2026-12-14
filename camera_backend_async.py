@@ -4,6 +4,7 @@ from pyvcam.camera import Camera
 from pyvcam import constants as const
 from datetime import datetime, timezone
 import threading
+import time
 
 
 # Sicherheitsgrenze für die Belichtungszeit in Sekunden (1 Stunde),
@@ -12,6 +13,10 @@ MAX_EXPOSURE_LIMIT_S = 3600.0
 
 # Wird verwendet, falls PVCAM den Höchstwert nicht liefern kann.
 FALLBACK_EXPOSURE_MAX_S = 20.0
+
+# Läuft eine abgebrochene Belichtung nur noch so kurz aus, wartet ein neues
+# StartExposure einfach darauf, statt einen Fehler zu melden (Sekunden).
+SHORT_WAIT_S = 3.0
 
 
 class Iris15:
@@ -27,6 +32,8 @@ class Iris15:
         self.exposure_error = None
         self.exposure_max = FALLBACK_EXPOSURE_MAX_S
         self.abort_requested = False
+        # Voraussichtliches Ende der laufenden Belichtung (time.monotonic()).
+        self.exposure_end = 0.0
         # Für LastExposureDuration / LastExposureStartTime.
         # None = seit dem Start des Servers noch keine Belichtung.
         self.last_exposure_duration = None
@@ -154,11 +161,31 @@ class Iris15:
 
             
 
+    def remaining_exposure_s(self):
+        """Wie viele Sekunden die laufende Belichtung noch ungefähr dauert."""
+        return max(0.0, self.exposure_end - time.monotonic())
+
     def start_exposure(self, seconds):
+        # Läuft eine abgebrochene Belichtung nur noch kurz aus, darauf warten.
+        # (Außerhalb des Locks: join() gibt Python frei, der Thread kann
+        # seine Zustände setzen.)
+        thread = self.capture_thread
+        if (self.exposure_running and self.abort_requested
+                and thread is not None
+                and self.remaining_exposure_s() <= SHORT_WAIT_S):
+            thread.join(timeout=SHORT_WAIT_S + 2)
+
         with self.lock:
             self._check_connection()
 
             if self.exposure_running:
+                if self.abort_requested:
+                    raise RuntimeError(
+                        "Die abgebrochene Belichtung läuft noch ca. "
+                        f"{self.remaining_exposure_s():.0f} s aus "
+                        "(die Kamera kann nicht früher stoppen). "
+                        "Bitte kurz warten."
+                    )
                 raise RuntimeError("Es läuft bereits eine Aufnahme.")
 
             if seconds <= 0:
@@ -195,6 +222,7 @@ class Iris15:
             # Startzeitpunkt (UTC) und Dauer für LastExposure... merken.
             self.last_exposure_start = datetime.now(timezone.utc)
             self.last_exposure_duration = seconds
+            self.exposure_end = time.monotonic() + seconds
 
             self.cam.start_seq(
                 exp_time=milliseconds,
@@ -211,8 +239,9 @@ class Iris15:
             self.cam.finish()
 
             with self.lock:
-                if self.abort_requested:
-                    # Bild kam trotz Abbruch noch an: verwerfen.
+                aborted = self.abort_requested
+                if aborted:
+                    # Belichtung wurde abgebrochen: Bild verwerfen.
                     self.last_image = None
                     self.image_ready = False
                 else:
@@ -220,7 +249,10 @@ class Iris15:
                     self.image_ready = True
                 self.exposure_running = False
 
-            print("Bild empfangen:", image.shape)
+            if aborted:
+                print("Abgebrochene Belichtung beendet, Bild verworfen.")
+            else:
+                print("Bild empfangen:", image.shape)
 
         except Exception as ex:
             try:
@@ -241,7 +273,14 @@ class Iris15:
                     print("PVCAM-Aufnahmefehler:", ex)
 
     def abort_exposure(self):
-        """Bricht eine laufende Belichtung ab (ohne Bild)."""
+        """Bricht eine laufende Belichtung ab (ohne Bild) – "weicher" Abbruch.
+
+        Die Iris 15 kann eine Belichtung nicht vorzeitig stoppen: Jeder
+        PVCAM-Abbruch (finish/abort) wartet bis zum Belichtungsende und hält
+        dabei ganz Python an (gemessen mit diagnose_abort.py). Deshalb wird
+        hier nur markiert, dass das Bild verworfen werden soll, und sofort
+        geantwortet. Die Belichtung läuft im Hintergrund zu Ende.
+        """
         with self.lock:
             self._check_connection()
 
@@ -249,21 +288,10 @@ class Iris15:
                 return  # Nichts zu tun – laut ASCOM kein Fehler.
 
             self.abort_requested = True
-            thread = self.capture_thread
 
-        # finish() weckt das wartende poll_frame im Aufnahme-Thread auf
-        # ("Acquisition aborted."). Nicht unter dem Lock aufrufen, damit
-        # der Thread seine Zustände noch setzen kann.
-        try:
-            self.cam.finish()
-        except Exception as ex:
-            print("Fehler beim Abbrechen:", ex)
-
-        # Kurz warten, bis der Aufnahme-Thread fertig ist.
-        if thread is not None:
-            thread.join(timeout=5)
-
-        print("Abbruch angefordert.")
+        print("Abbruch angefordert – Belichtung läuft noch ca.",
+              round(self.remaining_exposure_s()), "s im Hintergrund aus,",
+              "das Bild wird verworfen.")
 
     def check_image_ready(self):
         with self.lock:
@@ -295,15 +323,24 @@ class Iris15:
             raise RuntimeError("Kamera ist nicht geöffnet.")
 
     def close(self):
-        # Eine laufende Belichtung zuerst sauber abbrechen und auf das Ende
-        # des Aufnahme-Threads warten. Erst danach darf PVCAM beendet werden,
-        # sonst greift der Thread evtl. noch auf eine geschlossene Kamera zu.
-        # (Außerhalb des Locks, damit der Thread seine Zustände setzen kann.)
+        # Eine laufende Belichtung kann die Kamera nicht vorzeitig stoppen.
+        # Deshalb: Bild verwerfen lassen und auf das Ende des Aufnahme-Threads
+        # warten. Erst danach darf PVCAM beendet werden, sonst greift der
+        # Thread noch auf eine geschlossene Kamera zu.
+        # (Außerhalb des Locks; join() gibt Python frei, der Server bleibt
+        # erreichbar.)
+        thread = self.capture_thread
         if self.exposure_running and self.cam is not None:
             try:
                 self.abort_exposure()
             except Exception as ex:
                 print("Abbruch beim Trennen fehlgeschlagen:", ex)
+
+            if thread is not None:
+                remaining = self.remaining_exposure_s()
+                print(f"Warte bis zu {remaining + 10:.0f} s auf das Ende "
+                      "der laufenden Belichtung...")
+                thread.join(timeout=remaining + 10)
 
         with self.lock:
             if self.cam is not None:
