@@ -301,12 +301,8 @@ class bayeroffsetx:
                             NotConnectedException()).json
             return
         
-        try:
-            val = 0
-            resp.text = PropertyResponse(val, req).json
-        except Exception as ex:
-            resp.text = PropertyResponse(None, req,
-                            DriverException(0x500, 'Camera.Bayeroffsetx failed', ex)).json
+        # Monochrom-Sensor: laut ASCOM muss BayerOffset "nicht implementiert" melden.
+        resp.text = PropertyResponse(None, req, NotImplementedException()).json
 
 @before(PreProcessRequest(maxdev))
 class bayeroffsety:
@@ -317,12 +313,8 @@ class bayeroffsety:
                             NotConnectedException()).json
             return
         
-        try:
-            val = 0
-            resp.text = PropertyResponse(val, req).json
-        except Exception as ex:
-            resp.text = PropertyResponse(None, req,
-                            DriverException(0x500, 'Camera.Bayeroffsety failed', ex)).json
+        # Monochrom-Sensor: laut ASCOM muss BayerOffset "nicht implementiert" melden.
+        resp.text = PropertyResponse(None, req, NotImplementedException()).json
 
 @before(PreProcessRequest(maxdev))
 
@@ -806,7 +798,8 @@ class fastreadout:
             ).json
             return
 
-        resp.text = PropertyResponse(False, req).json
+        # CanFastReadout ist False: laut ASCOM dann "nicht implementiert".
+        resp.text = PropertyResponse(None, req, NotImplementedException()).json
 
     def on_put(self, req: Request, resp: Response, devnum: int):
         if camera_device.cam is None or not camera_device.cam.is_open:
@@ -815,28 +808,7 @@ class fastreadout:
             ).json
             return
 
-        fastreadoutstr = get_request_field('FastReadout', req)
-
-        try:
-            fastreadout = to_bool(fastreadoutstr)
-        except Exception:
-            resp.text = MethodResponse(
-                req,
-                InvalidValueException(
-                    f'FastReadout {fastreadoutstr} not a valid boolean.'
-                )
-            ).json
-            return
-
-        if fastreadout:
-            resp.text = MethodResponse(
-                req,
-                InvalidValueException(
-                    'Fast Readout is not supported by this camera driver.'
-                )
-            ).json
-        else:
-            resp.text = MethodResponse(req).json
+        resp.text = MethodResponse(req, NotImplementedException()).json
 
 @before(PreProcessRequest(maxdev))
 class fullwellcapacity:
@@ -957,7 +929,9 @@ class gains:
             resp.text = PropertyResponse(None, req, NotConnectedException()).json
             return
 
-        resp.text = PropertyResponse([1], req).json
+        # Treiber arbeitet mit GainMin/GainMax ("Gain-Wert-Modus"),
+        # dann muss Gains laut ASCOM "nicht implementiert" melden.
+        resp.text = PropertyResponse(None, req, NotImplementedException()).json
 
 @before(PreProcessRequest(maxdev))
 class hasshutter:
@@ -1467,7 +1441,8 @@ class subexposureduration:
             resp.text = PropertyResponse(None, req, NotConnectedException()).json
             return
 
-        resp.text = PropertyResponse(0.0, req).json
+        # Keine Unterbelichtungen: lesen ist wie schreiben "nicht implementiert".
+        resp.text = PropertyResponse(None, req, NotImplementedException()).json
 
     def on_put(self, req: Request, resp: Response, devnum: int):
         if camera_device.cam is None or not camera_device.cam.is_open:

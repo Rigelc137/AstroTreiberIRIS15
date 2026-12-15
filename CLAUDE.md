@@ -10,7 +10,7 @@ Code comments, log/print messages and user-facing error strings are in German; k
 
 ## Running
 
-Uses the committed venv (Python 3.12) with falcon, waitress, numpy, toml, tifffile and `pyvcam`. `pyvcam` needs the Photometrics PVCAM runtime/SDK installed on the machine and, for anything beyond import, a connected camera.
+Uses the local venv `.venv` (Python 3.12, not in git; recreate with `pip install -r requirements.txt`) with falcon, waitress, numpy, toml, tifffile and `pyvcam`. `pyvcam` needs the Photometrics PVCAM runtime/SDK installed on the machine and, for anything beyond import, a connected camera.
 
 ```powershell
 .venv\Scripts\python app.py      # starts the Alpaca server (port 5555 per config.toml, discovery on UDP 32227)
@@ -33,4 +33,4 @@ Request flow: `app.py` → Falcon route → responder class in `camera.py` → `
 
 These are kept for reference and are **not** imported by the server: `camera_backend.py` (old synchronous backend), `camera_backend_async_before_*.py`, `app_backup.py`, `management_backup.py`, `camera_template_backup.py`, `backup_20261212_164203/`, `rotatordevice.py` (template sample). When changing behavior, edit `camera.py` / `camera_backend_async.py`, not the backups.
 
-Note: `.venv/`, `__pycache__/` and `alpyca.log*` were committed before `.gitignore` existed and are still tracked.
+`.venv/`, `__pycache__/`, `alpyca.log*` and `nina.png` are git-ignored. Caution: after a commit that untracks files, don't `git checkout` back to a commit that still tracks them; checkout silently overwrites ignored files.
