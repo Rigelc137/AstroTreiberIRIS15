@@ -1518,20 +1518,20 @@ class startexposure:
             ).json
             return
 
-        # NumX/NumY müssen (noch) dem vollen Bild entsprechen,
-        # Teilbilder werden bisher nicht unterstützt.
+        # Teilbild muss innerhalb des Sensors liegen (in gebinnten Pixeln).
         full_x, full_y = camera_device.full_frame_size()
         num_x = camera_device.num_x if camera_device.num_x is not None else full_x
         num_y = camera_device.num_y if camera_device.num_y is not None else full_y
-        start = (camera_device.start_x, camera_device.start_y)
-        if (num_x, num_y) != (full_x, full_y) or start != (0, 0):
+        sx, sy = camera_device.start_x, camera_device.start_y
+        if (sx < 0 or sy < 0 or num_x < 1 or num_y < 1
+                or sx + num_x > full_x or sy + num_y > full_y):
             resp.text = MethodResponse(
                 req,
                 InvalidValueException(
-                    f'Teilbilder werden noch nicht unterstützt: NumX/NumY = '
-                    f'{num_x}x{num_y}, StartX/StartY = {start[0]}/{start[1]}, '
-                    f'erforderlich {full_x}x{full_y} ab 0/0 '
-                    f'(volles Bild bei Binning {camera_device.binning[0]}x{camera_device.binning[1]}).'
+                    f'Teilbild außerhalb des Sensors: StartX/StartY = {sx}/{sy}, '
+                    f'NumX/NumY = {num_x}x{num_y}, Sensor bei Binning '
+                    f'{camera_device.binning[0]}x{camera_device.binning[1]}: '
+                    f'{full_x}x{full_y}.'
                 )
             ).json
             return

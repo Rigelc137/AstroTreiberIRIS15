@@ -215,6 +215,9 @@ class Iris15:
 
             milliseconds = round(seconds * 1000)
 
+            # Volles Bild oder Teilbild in PVCAM einstellen.
+            self._apply_roi()
+
             self.last_image = None
             self.image_ready = False
             self.exposure_error = None
@@ -229,6 +232,31 @@ class Iris15:
             self.capture_thread.start()
 
             print("Belichtung gestartet:", seconds, "Sekunden")
+
+    def _apply_roi(self):
+        """Stellt in PVCAM das volle Bild oder das Teilbild aus StartX/Y, NumX/Y ein.
+
+        Wird nur aus start_exposure() aufgerufen, wenn keine Belichtung läuft.
+        Die Grenzen hat camera.py (StartExposure) schon geprüft.
+        """
+        bx, by = self.binning
+        full_x, full_y = self.full_frame_size()
+        nx = self.num_x if self.num_x is not None else full_x
+        ny = self.num_y if self.num_y is not None else full_y
+
+        # Immer erst zurück aufs volle Bild, sonst hängt pyvcam ein
+        # zweites ROI an, statt das alte zu ersetzen.
+        self.cam.reset_rois()
+        # pyvcam merkt sich das Binning je ROI-Objekt; das Vollbild-ROI kann
+        # noch ein altes Binning tragen. Deshalb neu setzen (nur in pyvcam,
+        # die Kamera selbst wird dabei nicht angesprochen).
+        self.cam.binning = self.binning
+
+        if (self.start_x, self.start_y, nx, ny) != (0, 0, full_x, full_y):
+            # pyvcam rechnet in Sensorpixeln (ohne Binning).
+            self.cam.set_roi(self.start_x * bx, self.start_y * by, nx * bx, ny * by)
+            print(f"Teilbild: Start {self.start_x}/{self.start_y}, "
+                  f"Größe {nx}x{ny} bei Binning {bx}x{by}")
 
     def _collect_frame(self, milliseconds, seconds):
         try:
