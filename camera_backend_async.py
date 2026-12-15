@@ -56,10 +56,23 @@ class Iris15:
     def open(self):
         # Läuft noch ein Trennen im Hintergrund? Erst fertig werden lassen.
         # (Außerhalb des Locks, denn close() braucht den Lock selbst.)
+        # Nur kurz warten (wie bei start_exposure), sonst sofort eine klare
+        # Meldung – langes Warten würde den Server blockieren und in NINA
+        # zu einem Timeout führen.
         thread = self.close_thread
         if thread is not None and thread.is_alive():
+            remaining = self.remaining_exposure_s()
+            if remaining > SHORT_WAIT_S:
+                raise RuntimeError(
+                    "Die Kamera wird noch getrennt (Belichtung läuft noch ca. "
+                    f"{remaining:.0f} s aus). Bitte danach erneut verbinden."
+                )
             print("Warte, bis das Trennen im Hintergrund fertig ist...")
-            thread.join()
+            thread.join(timeout=SHORT_WAIT_S + 5)
+            if thread.is_alive():
+                raise RuntimeError(
+                    "Die Kamera wird noch getrennt. Bitte gleich erneut verbinden."
+                )
 
         with self.lock:
             if self.cam is not None:
