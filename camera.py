@@ -110,7 +110,7 @@ def create_imagebytes_response(image, req):
         client_id,          # ClientTransactionID
         server_id,          # ServerTransactionID
         44,                 # DataStart
-        8,                  # ImageElementType: UInt16
+        2,                  # ImageElementType: Int32 (ASCOM-Vorgabe für ImageArray)
         8,                  # TransmissionElementType: UInt16
         2,                  # Rank: 2D
         image_data.shape[0],# Dimension1: NumX
@@ -119,6 +119,15 @@ def create_imagebytes_response(image, req):
     )
 
     return metadata + image_data.tobytes()
+
+
+def create_image_json_response(image, req):
+    """JSON-Antwort für ImageArray/ImageArrayVariant (Rückfallweg ohne ImageBytes)."""
+    # PVCAM liefert (Y, X); Alpaca erwartet (X, Y) – wie beim Binärformat drehen.
+    response = PropertyResponse(image.T.tolist(), req)
+    response.Type = 2   # Int32
+    response.Rank = 2   # 2D-Bild
+    return response.json
 
 
 def set_num_value(req, resp, field, axis):
@@ -987,7 +996,7 @@ class imagearray:
                 return
 
             # Rückfalllösung: bisherige JSON-Übertragung.
-            resp.text = PropertyResponse(image.tolist(), req).json
+            resp.text = create_image_json_response(image, req)
 
         except Exception as ex:
             resp.text = PropertyResponse(
@@ -1011,9 +1020,7 @@ class imagearrayvariant:
             if not camera_device.check_image_ready():
                 raise RuntimeError("Das Bild ist noch nicht fertig.")
 
-            val = camera_device.get_image().tolist()
-
-            resp.text = PropertyResponse(val, req).json
+            resp.text = create_image_json_response(camera_device.get_image(), req)
 
         except Exception as ex:
             resp.text = PropertyResponse(
