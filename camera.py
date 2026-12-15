@@ -151,14 +151,6 @@ def set_num_value(req, resp, field, axis):
         ).json
         return
 
-    # Obergrenze: volle Sensorgröße ohne Binning.
-    max_value = camera_device.cam.sensor_size[axis]
-    if value < 1 or value > max_value:
-        resp.text = MethodResponse(
-            req, InvalidValueException(f'{field} muss zwischen 1 und {max_value} liegen.')
-        ).json
-        return
-
     if axis == 0:
         camera_device.num_x = value
     else:
@@ -1394,23 +1386,25 @@ class startx:
             resp.text = PropertyResponse(None, req, NotConnectedException()).json
             return
 
-        resp.text = PropertyResponse(0, req).json
+        resp.text = PropertyResponse(camera_device.start_x, req).json
 
     def on_put(self, req: Request, resp: Response, devnum: int):
         if camera_device.cam is None or not camera_device.cam.is_open:
             resp.text = MethodResponse(req, NotConnectedException()).json
             return
 
+        valstr = get_request_field('StartX', req)
         try:
-            value = int(get_request_field('StartX', req))
+            value = int(valstr)
+        except ValueError:
+            resp.text = MethodResponse(
+                req, InvalidValueException(f'StartX {valstr} ist keine gültige Zahl.')
+            ).json
+            return
 
-            if value != 0:
-                raise ValueError("Nur StartX = 0 wird unterstützt.")
-
-            resp.text = MethodResponse(req).json
-
-        except ValueError as ex:
-            resp.text = MethodResponse(req, InvalidValueException(str(ex))).json
+        # Nur merken; ob der Wert passt, prüft erst StartExposure (ASCOM-Vorgabe).
+        camera_device.start_x = value
+        resp.text = MethodResponse(req).json
 
 
 @before(PreProcessRequest(maxdev))
@@ -1421,23 +1415,25 @@ class starty:
             resp.text = PropertyResponse(None, req, NotConnectedException()).json
             return
 
-        resp.text = PropertyResponse(0, req).json
+        resp.text = PropertyResponse(camera_device.start_y, req).json
 
     def on_put(self, req: Request, resp: Response, devnum: int):
         if camera_device.cam is None or not camera_device.cam.is_open:
             resp.text = MethodResponse(req, NotConnectedException()).json
             return
 
+        valstr = get_request_field('StartY', req)
         try:
-            value = int(get_request_field('StartY', req))
+            value = int(valstr)
+        except ValueError:
+            resp.text = MethodResponse(
+                req, InvalidValueException(f'StartY {valstr} ist keine gültige Zahl.')
+            ).json
+            return
 
-            if value != 0:
-                raise ValueError("Nur StartY = 0 wird unterstützt.")
-
-            resp.text = MethodResponse(req).json
-
-        except ValueError as ex:
-            resp.text = MethodResponse(req, InvalidValueException(str(ex))).json
+        # Nur merken; ob der Wert passt, prüft erst StartExposure (ASCOM-Vorgabe).
+        camera_device.start_y = value
+        resp.text = MethodResponse(req).json
 
 
 @before(PreProcessRequest(maxdev))
@@ -1527,12 +1523,14 @@ class startexposure:
         full_x, full_y = camera_device.full_frame_size()
         num_x = camera_device.num_x if camera_device.num_x is not None else full_x
         num_y = camera_device.num_y if camera_device.num_y is not None else full_y
-        if (num_x, num_y) != (full_x, full_y):
+        start = (camera_device.start_x, camera_device.start_y)
+        if (num_x, num_y) != (full_x, full_y) or start != (0, 0):
             resp.text = MethodResponse(
                 req,
                 InvalidValueException(
                     f'Teilbilder werden noch nicht unterstützt: NumX/NumY = '
-                    f'{num_x}x{num_y}, erforderlich {full_x}x{full_y} '
+                    f'{num_x}x{num_y}, StartX/StartY = {start[0]}/{start[1]}, '
+                    f'erforderlich {full_x}x{full_y} ab 0/0 '
                     f'(volles Bild bei Binning {camera_device.binning[0]}x{camera_device.binning[1]}).'
                 )
             ).json

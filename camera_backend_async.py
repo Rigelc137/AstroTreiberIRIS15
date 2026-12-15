@@ -42,6 +42,10 @@ class Iris15:
         # None = volles Bild zum aktuellen Binning.
         self.num_x = None
         self.num_y = None
+        # Von NINA gesetzter Bildanfang (StartX/StartY). Bisher nur 0 nutzbar,
+        # andere Werte lehnt StartExposure ab (noch keine Teilbilder).
+        self.start_x = 0
+        self.start_y = 0
         # Pixelgröße (X, Y) in Mikrometern, beim Verbinden aus PVCAM gelesen.
         # None = konnte nicht gelesen werden.
         self.pixel_size = None
@@ -74,6 +78,19 @@ class Iris15:
 
                 self.pixel_size = self._read_pixel_size()
                 print("Pixelgröße (µm):", self.pixel_size)
+
+                # Frischer Zustand bei jedem Verbinden (wie es ASCOM erwartet):
+                # Binning 1x1, volles Bild, Start 0/0, noch keine Belichtung.
+                self.cam.binning = (1, 1)
+                self.binning = (1, 1)
+                self.num_x = None
+                self.num_y = None
+                self.start_x = 0
+                self.start_y = 0
+                self.last_exposure_duration = None
+                self.last_exposure_start = None
+                self.image_ready = False
+                self.last_image = None
 
             except Exception:
                 self.close()
