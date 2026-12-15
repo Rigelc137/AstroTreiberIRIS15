@@ -97,6 +97,11 @@ class StateValue:
         self.Name = name
         self.Value = value
 
+    def __repr__(self) -> str:
+        # Lesbare Anzeige im Log (z. B. "CameraState=0") statt
+        # "<shr.StateValue object at 0x...>". Ändert nichts an der JSON-Antwort.
+        return f'{self.Name}={self.Value}'
+
     @property
     def json(self) -> str:
         return json.dumps(self.__dict__)
