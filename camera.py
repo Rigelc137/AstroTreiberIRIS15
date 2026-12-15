@@ -214,9 +214,12 @@ class connect:
 class connected:
     def on_get(self, req: Request, resp: Response, devnum: int):
         try:
+            # Nach dem Trennen sofort False, auch wenn die Kamera im
+            # Hintergrund noch eine Belichtung auslaufen lässt.
             is_conn = (
                 camera_device.cam is not None
                 and camera_device.cam.is_open
+                and not camera_device.disconnecting
             )
             resp.text = PropertyResponse(is_conn, req).json
         except Exception as ex:
@@ -230,7 +233,7 @@ class connected:
             if conn:
                 camera_device.open()
             else:
-                camera_device.close()
+                camera_device.disconnect_async()
 
             resp.text = MethodResponse(req).json
         except Exception as ex:
@@ -241,9 +244,8 @@ class connected:
 class connecting:
     def on_get(self, req: Request, resp: Response, devnum: int):
         try:
-            
-            val = False
-            
+            # True, solange im Hintergrund getrennt wird (Belichtung läuft aus).
+            val = camera_device.disconnecting
             resp.text = PropertyResponse(val, req).json
         except Exception as ex:
             resp.text = PropertyResponse(None, req,
@@ -281,7 +283,7 @@ class devicestate:
 class disconnect:
     def on_put(self, req: Request, resp: Response, devnum: int):
         try:
-            camera_device.close()
+            camera_device.disconnect_async()
             resp.text = MethodResponse(req).json
         except Exception as ex:
             resp.text = MethodResponse(req,

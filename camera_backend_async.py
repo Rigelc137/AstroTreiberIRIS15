@@ -49,8 +49,18 @@ class Iris15:
         # Pixelgröße (X, Y) in Mikrometern, beim Verbinden aus PVCAM gelesen.
         # None = konnte nicht gelesen werden.
         self.pixel_size = None
+        # Trennen im Hintergrund (während eine Belichtung noch ausläuft).
+        self.disconnecting = False
+        self.close_thread = None
 
     def open(self):
+        # Läuft noch ein Trennen im Hintergrund? Erst fertig werden lassen.
+        # (Außerhalb des Locks, denn close() braucht den Lock selbst.)
+        thread = self.close_thread
+        if thread is not None and thread.is_alive():
+            print("Warte, bis das Trennen im Hintergrund fertig ist...")
+            thread.join()
+
         with self.lock:
             if self.cam is not None:
                 return
@@ -194,6 +204,9 @@ class Iris15:
 
         with self.lock:
             self._check_connection()
+
+            if self.disconnecting:
+                raise RuntimeError("Die Kamera wird gerade getrennt.")
 
             if self.exposure_running:
                 if self.abort_requested:
@@ -366,6 +379,40 @@ class Iris15:
     def _check_connection(self):
         if self.cam is None or not self.cam.is_open:
             raise RuntimeError("Kamera ist nicht geöffnet.")
+
+    def disconnect_async(self):
+        """Trennen, ohne auf eine laufende Belichtung zu warten.
+
+        Ohne Belichtung wird sofort geschlossen (wie close()). Läuft eine
+        Belichtung, wird sie verworfen und die Kamera in einem Hintergrund-
+        Thread geschlossen, sobald sie ausgelaufen ist. So antwortet der
+        Server sofort und NINA läuft nicht in ein Timeout.
+        """
+        with self.lock:
+            if self.disconnecting:
+                return  # Trennen läuft schon.
+            running = self.exposure_running and self.cam is not None
+            if running:
+                self.disconnecting = True
+
+        if not running:
+            self.close()
+            return
+
+        print("Trennen angefordert – die Kamera wird nach dem Ende der "
+              "Belichtung im Hintergrund geschlossen.")
+        self.close_thread = threading.Thread(
+            target=self._close_in_background, daemon=True
+        )
+        self.close_thread.start()
+
+    def _close_in_background(self):
+        try:
+            self.close()
+        except Exception as ex:
+            print("Fehler beim Trennen im Hintergrund:", ex)
+        finally:
+            self.disconnecting = False
 
     def close(self):
         # Eine laufende Belichtung kann die Kamera nicht vorzeitig stoppen.
