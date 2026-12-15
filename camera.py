@@ -13,6 +13,7 @@
 # ??-???-????   abc Initial edit
 
 from falcon import Request, Response, HTTPBadRequest, before
+from datetime import datetime, timezone
 import struct
 import numpy as np
 from logging import Logger
@@ -119,6 +120,20 @@ def create_imagebytes_response(image, req):
     )
 
     return metadata + image_data.tobytes()
+
+
+def get_camera_state():
+    """CameraState nach ASCOM: 5 = Fehler, 2 = belichtet, 0 = bereit."""
+    if camera_device.exposure_error is not None:
+        return 5  # cameraError – letzte Aufnahme ist fehlgeschlagen
+    if camera_device.exposure_running:
+        return 2  # cameraExposing – Belichtung läuft
+    return 0      # cameraIdle – bereit
+
+
+def get_image_ready():
+    """ImageReady: Bild da und kein Aufnahmefehler (den meldet CameraState)."""
+    return camera_device.image_ready and camera_device.exposure_error is None
 
 
 def create_image_json_response(image, req):
@@ -248,11 +263,15 @@ class devicestate:
                             NotConnectedException()).json
             return
         try:
-            # ----------------------
-            val = []
-            # val.append(StateValue('## NAME ##', ## GET VAL ##))
-            # Repeat for each of the operational states per the device spec
-            # ----------------------
+            # Nur Eigenschaften, die der Treiber wirklich hat (ASCOM-Vorgabe).
+            # Liest nur Werte aus dem Speicher – PVCAM wird nicht angesprochen.
+            val = [
+                StateValue('CameraState', get_camera_state()),
+                StateValue('ImageReady', get_image_ready()),
+                StateValue('IsPulseGuiding', False),
+                StateValue('TimeStamp', datetime.now(timezone.utc)
+                           .strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3]),
+            ]
             resp.text = PropertyResponse(val, req).json
         except Exception as ex:
             resp.text = PropertyResponse(None, req,
@@ -462,12 +481,7 @@ class camerastate:
             return
 
         try:
-            if camera_device.exposure_error is not None:
-                val = 5  # cameraError – letzte Aufnahme ist fehlgeschlagen
-            elif camera_device.exposure_running:
-                val = 2  # cameraExposing – Belichtung läuft
-            else:
-                val = 0  # cameraIdle – bereit
+            val = get_camera_state()
 
             resp.text = PropertyResponse(val, req).json
 
@@ -1035,10 +1049,7 @@ class imageready:
             # Nach einem Aufnahmefehler einfach False melden (kein Bild da),
             # statt bei jeder Abfrage eine Exception zu werfen.
             # Den Fehler selbst meldet camerastate (cameraError = 5).
-            val = (
-                camera_device.image_ready
-                and camera_device.exposure_error is None
-            )
+            val = get_image_ready()
 
             resp.text = PropertyResponse(val, req).json
 
